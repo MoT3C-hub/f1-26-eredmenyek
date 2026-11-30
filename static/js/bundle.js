@@ -244,6 +244,14 @@ function isPracticeWeekend(entry) {
   const text = `${r.custom_title || ''} ${r.session_type_name || ''}`;
   return /gyakorl|teszt|edz[eé]s|practice|test/i.test(text);
 }
+
+function fmtNormWeekendTitle(title) {
+  return String(title || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s*[–—-]\s*(?:[eé]les\s+futam|futam|sprint(?:\s*\(futam\s*2\))?|r[oö]vid\s+id[oő]m[eé]r[oő]|id[oő]m[eé]r[oő]|short\s+qualifying|qualifying|race)\s*$/i, '')
+    .trim();
+}
 function groupRaceWeekends(races) {
   const raceEntries = [];
   const qualis = [];
@@ -264,7 +272,7 @@ function groupRaceWeekends(races) {
     const qt = Date.parse(q.recorded_at || '');
     const qGroup = (q.league_group || '').trim();
     const qSim = Boolean(q.is_simulated);
-    const qTitle = (q.custom_title || '').trim().toLowerCase();
+    const qTitle = fmtNormWeekendTitle(q.custom_title);
 
     let bestEntry = null;
     let bestScore = null;
@@ -273,12 +281,12 @@ function groupRaceWeekends(races) {
       if (Number(rr.track_id) !== Number(q.track_id)) continue;
       if ((rr.league_group || '').trim() !== qGroup) continue;
       if (Boolean(rr.is_simulated) !== qSim) continue;
-      const rTitle = (rr.custom_title || '').trim().toLowerCase();
+      const rTitle = fmtNormWeekendTitle(rr.custom_title);
       if (qTitle && rTitle && qTitle !== rTitle) continue;
       const rt = Date.parse(rr.recorded_at || '');
       if (!isFinite(qt) || !isFinite(rt)) continue;
       const deltaMs = rt - qt;
-      if (deltaMs < -3600 * 1000 || deltaMs > 8 * 3600 * 1000) continue;
+      if (deltaMs < -2 * 3600 * 1000 || deltaMs > 12 * 3600 * 1000) continue;
 
       const score = [rr.laps_completed || 0, -Math.abs(deltaMs)];
       if (
@@ -343,6 +351,7 @@ const DEFAULT_CHAMPIONSHIP = {
   points_mode: 'configured',
   penalty_point_limit: 12,
   status_note: '',
+  baseline_through_round: {},
   baseline_drivers: {},
   baseline_teams: {},
 };
@@ -372,6 +381,9 @@ function getChampionshipConfig(override = null) {
     ballast_deduction_kg: raw?.ballast_deduction_kg != null
       ? Math.max(0, Number(raw.ballast_deduction_kg) || 0)
       : DEFAULT_CHAMPIONSHIP.ballast_deduction_kg,
+    baseline_through_round: raw?.baseline_through_round && typeof raw.baseline_through_round === 'object'
+      ? raw.baseline_through_round
+      : {},
     baseline_drivers: raw?.baseline_drivers && typeof raw.baseline_drivers === 'object' ? raw.baseline_drivers : {},
     baseline_teams: raw?.baseline_teams && typeof raw.baseline_teams === 'object' ? raw.baseline_teams : {},
   };
@@ -5157,6 +5169,24 @@ function computeStandingsData(raceDetails, champCfg, activeGroup, qualiDetails =
   const teamsMap = new Map();
 
   const baselineList = cfg.baseline_drivers?.[activeGroup] || [];
+  const hasGroupBaseline = Boolean(
+    baselineList.length || Object.keys(cfg.baseline_teams?.[activeGroup] || {}).length
+  );
+  const rawCutoff = cfg.baseline_through_round && typeof cfg.baseline_through_round === 'object'
+    ? Number(cfg.baseline_through_round[activeGroup] || 0)
+    : Number(cfg.baseline_through_round || 0);
+  const cutoffRound = hasGroupBaseline ? Math.max(0, rawCutoff) : 0;
+  const raceByUid = new Map();
+  for (const r of raceDetails || []) {
+    const rUid = String(r?.data?.session_uid || r?.summary?.session_uid || '');
+    if (rUid) raceByUid.set(rUid, r);
+  }
+  const isArchivedRaceObj = (r) => {
+    if (!(cutoffRound > 0) || !r) return false;
+    const cal = calendarForTrackId(r.data?.session?.track_id ?? r.summary?.track_id);
+    const rnd = Number(cal?.round || 0);
+    return rnd > 0 && rnd <= cutoffRound;
+  };
   const hasGroupRoster = baselineList.length > 0;
   const aliasToKey = new Map();
   const rosterKeys = new Set();
@@ -5179,7 +5209,7 @@ function computeStandingsData(raceDetails, champCfg, activeGroup, qualiDetails =
     return Boolean(rk) && (!hasGroupRoster || rosterKeys.has(rk));
   };
 
-  const ensureDriver = (name, teamName) => {
+  const ensureDriver = (name, teamName, allowTeamOverwrite = true) => {
     const key = resolveKey(name);
     if (!driversMap.has(key)) {
       driversMap.set(key, {
@@ -5204,7 +5234,9 @@ function computeStandingsData(raceDetails, champCfg, activeGroup, qualiDetails =
       });
     }
     const row = driversMap.get(key);
-    if (teamName && row.team_name !== 'Tartalékos') row.team_name = String(teamName).trim();
+    if (teamName && row.team_name !== 'Tartalékos' && (allowTeamOverwrite || !row.team_name)) {
+      row.team_name = String(teamName).trim();
+    }
     return row;
   };
 
@@ -5257,10 +5289,11 @@ function computeStandingsData(raceDetails, champCfg, activeGroup, qualiDetails =
   const poleByRaceUid = new Map();
   const qualiByRaceUid = new Map();
   for (const q of qualiDetails) {
+    const qArchived = q.targetRaceUid ? isArchivedRaceObj(raceByUid.get(String(q.targetRaceUid))) : false;
     const qDrivers = [...(q.data?.drivers || [])].sort((a, b) => (a.position || 999) - (b.position || 999));
     for (const qd of qDrivers) {
       const pp = Number(qd.steward_penalty_points || 0);
-      if (pp > 0 && isOfficialDriver(qd.name)) {
+      if (!qArchived && pp > 0 && isOfficialDriver(qd.name)) {
         const row = ensureDriver(qd.name, qd.team_name);
         row.penaltyPoints += pp;
       }
@@ -5274,12 +5307,15 @@ function computeStandingsData(raceDetails, champCfg, activeGroup, qualiDetails =
   }
 
   const orderedRaces = [...raceDetails].sort((a, b) => {
-    const ca = calendarForTrackId(a.data?.session?.track_id);
-    const cb = calendarForTrackId(b.data?.session?.track_id);
+    const ca = calendarForTrackId(a.data?.session?.track_id ?? a.summary?.track_id);
+    const cb = calendarForTrackId(b.data?.session?.track_id ?? b.summary?.track_id);
+    const ra = Number(ca?.round || 999);
+    const rb = Number(cb?.round || 999);
+    if (ra !== rb) return ra - rb;
     const da = a.summary?.recorded_at || a.data?.recorded_at || '';
     const db = b.summary?.recorded_at || b.data?.recorded_at || '';
     if (da && db && da !== db) return da.localeCompare(db);
-    return (ca?.round || 99) - (cb?.round || 99);
+    return 0;
   });
 
   const roundMeta = [];
@@ -5288,9 +5324,10 @@ function computeStandingsData(raceDetails, champCfg, activeGroup, qualiDetails =
   for (const r of orderedRaces) {
     const data = r.data || {};
     const uid = String(data.session_uid || r.summary?.session_uid || '');
+    const isArchived = isArchivedRaceObj(r);
     const preRoundKg = new Map();
     for (const [k, drv] of driversMap.entries()) preRoundKg.set(k, drv.ballastKg);
-    const cal = calendarForTrackId(data.session?.track_id);
+    const cal = calendarForTrackId(data.session?.track_id ?? r.summary?.track_id);
     const shortCode = cal?.slug ? cal.slug.slice(0, 3).toUpperCase() : `#${roundMeta.length + 1}`;
     const isSprint = Number(data.session?.session_type) === 16 || String(data.custom_title || '').toLowerCase().includes('sprint');
     roundMeta.push({
@@ -5300,6 +5337,7 @@ function computeStandingsData(raceDetails, champCfg, activeGroup, qualiDetails =
       short: shortCode,
       title: (data.custom_title || '').trim() || data.session?.track_name || 'Futam',
       isSprint,
+      isBaselineArchived: isArchived,
     });
 
     const poleDrv = poleByRaceUid.get(uid) || null;
@@ -5342,12 +5380,14 @@ function computeStandingsData(raceDetails, champCfg, activeGroup, qualiDetails =
       const isDsq = Number(d.result_status) === 5;
 
       if (isOfficialDriver(d.name)) {
-        const row = ensureDriver(d.name, d.team_name);
+        const row = ensureDriver(d.name, d.team_name, !isArchived);
         if (!preRoundKg.has(row.key)) preRoundKg.set(row.key, row.ballastKg);
-        row.points += pts;
-        row.qualiPoints += qPts;
+        if (!isArchived) {
+          row.points += pts;
+          row.qualiPoints += qPts;
+          row.penaltyPoints += Number(d.steward_penalty_points || 0);
+        }
         row.races += 1;
-        row.penaltyPoints += Number(d.steward_penalty_points || 0);
         if (poleKey && row.key === poleKey) row.poles += 1;
         if (flKey && row.key === flKey) row.fastestLaps += 1;
 
@@ -5358,7 +5398,7 @@ function computeStandingsData(raceDetails, champCfg, activeGroup, qualiDetails =
 
         let rawBallastGain = 0;
         let ballastDelta = 0;
-        if (!isSprint && Array.isArray(cfg.ballast_race) && cfg.ballast_race.length) {
+        if (!isArchived && !isSprint && Array.isArray(cfg.ballast_race) && cfg.ballast_race.length) {
           if (finished && pos >= 1 && pos <= cfg.ballast_race.length) {
             rawBallastGain = Number(cfg.ballast_race[pos - 1] || 0);
             ballastDelta = rawBallastGain;
@@ -5375,6 +5415,7 @@ function computeStandingsData(raceDetails, champCfg, activeGroup, qualiDetails =
           rawPos: pos,
           finished,
           dsq: isDsq,
+          archived: isArchived,
           points: pts,
           racePoints: rPts,
           qualiPoints: qPts,
@@ -5388,7 +5429,7 @@ function computeStandingsData(raceDetails, champCfg, activeGroup, qualiDetails =
       }
 
       if (tRow) {
-        tRow.points += pts;
+        if (!isArchived) tRow.points += pts;
         if (finished && pos === 1) tRow.wins += 1;
         if (finished && pos >= 1 && pos <= 3) tRow.podiums += 1;
         if (finished && pos >= 1) tRow.finishes.push(pos);
@@ -5404,25 +5445,30 @@ function computeStandingsData(raceDetails, champCfg, activeGroup, qualiDetails =
       if (qEntry.consumed || qEntry.pts <= 0) continue;
       const tRow = ensureTeam(qEntry.team_name);
       if (isOfficialDriver(qEntry.name)) {
-        const row = ensureDriver(qEntry.name, qEntry.team_name);
-        row.points += qEntry.pts;
-        row.qualiPoints += qEntry.pts;
+        const row = ensureDriver(qEntry.name, qEntry.team_name, !isArchived);
+        if (!isArchived) {
+          row.points += qEntry.pts;
+          row.qualiPoints += qEntry.pts;
+        }
         row.rounds[uid] = {
           pos: 'DNS',
           rawPos: 0,
           finished: false,
           dsq: false,
+          archived: isArchived,
           points: qEntry.pts,
           racePoints: 0,
           qualiPoints: qEntry.pts,
           qPos: qEntry.pos || null,
           ballastDelta: 0,
+          rawBallastGain: 0,
+          overflowKg: 0,
           fastestLap: false,
           pole: poleKey === row.key,
         };
       }
       if (tRow) {
-        tRow.points += qEntry.pts;
+        if (!isArchived) tRow.points += qEntry.pts;
         const prevT = tRow.rounds[uid] || { points: 0, bestPos: 99 };
         tRow.rounds[uid] = {
           points: prevT.points + qEntry.pts,
@@ -5431,7 +5477,7 @@ function computeStandingsData(raceDetails, champCfg, activeGroup, qualiDetails =
       }
     }
 
-    if (!isSprint && maxKg > 0 && Number.isFinite(maxKg) && driversMap.size > 0) {
+    if (!isArchived && !isSprint && maxKg > 0 && Number.isFinite(maxKg) && driversMap.size > 0) {
       let peakKg = maxKg;
       for (const drv of driversMap.values()) {
         if (drv.ballastKg > peakKg) peakKg = drv.ballastKg;
@@ -5451,8 +5497,10 @@ function computeStandingsData(raceDetails, champCfg, activeGroup, qualiDetails =
       }
     }
 
-    for (const row of driversMap.values()) row.cumulative.push(row.points);
-    for (const tRow of teamsMap.values()) tRow.cumulative.push(tRow.points);
+    if (!isArchived) {
+      for (const row of driversMap.values()) row.cumulative.push(row.points);
+      for (const tRow of teamsMap.values()) tRow.cumulative.push(tRow.points);
+    }
   }
 
   const driversList = [...driversMap.values()].sort((a, b) =>
@@ -5480,7 +5528,9 @@ function computeStandingsData(raceDetails, champCfg, activeGroup, qualiDetails =
     drivers: driversList,
     teams: teamsList,
     totalOverflowDeductionKg,
-    hasBaseline: Boolean((cfg.baseline_drivers?.[activeGroup] || []).length || Object.keys(cfg.baseline_teams?.[activeGroup] || {}).length),
+    cutoffRound,
+    archivedRoundCount: roundMeta.filter((rm) => rm.isBaselineArchived).length,
+    hasBaseline: hasGroupBaseline,
   };
 }
 
@@ -5495,25 +5545,37 @@ function stRoundCell(entry) {
   else if (entry.points > 0) badge = 'text-emerald-200 bg-emerald-500/10';
 
   const label = entry.finished ? `P${entry.rawPos}` : entry.pos;
-  const tipParts = [`Verseny: ${label} (+${entry.racePoints ?? entry.points} p)`];
-  if (entry.qualiPoints > 0) tipParts.push(`Időmérő: P${entry.qPos || '?'} (+${entry.qualiPoints} p)`);
-  if (entry.overflowKg > 0) {
-    const netLabel = entry.ballastDelta > 0 ? `+${entry.ballastDelta}` : String(entry.ballastDelta);
-    if (entry.rawBallastGain > 0) {
-      tipParts.push(`Időmérős súly: +${entry.rawBallastGain} kg, globális levonás: -${entry.overflowKg} kg (nettó: ${netLabel} kg)`);
-    } else {
-      tipParts.push(`Időmérős súly: globális levonás -${entry.overflowKg} kg (nettó: ${netLabel} kg)`);
-    }
-  } else if (entry.ballastDelta > 0) {
-    tipParts.push(`Időmérős súly: +${entry.ballastDelta} kg`);
-  } else if (entry.ballastDelta < 0) {
-    tipParts.push(`Időmérős súly: ${entry.ballastDelta} kg`);
+  const tipParts = entry.archived
+    ? [`Verseny: ${label} (${entry.racePoints ?? entry.points} p — már szerepel a nyitóállásban, pontot és súlyt nem módosít)`]
+    : [`Verseny: ${label} (+${entry.racePoints ?? entry.points} p)`];
+  if (entry.qualiPoints > 0) {
+    tipParts.push(entry.archived
+      ? `Időmérő: P${entry.qPos || '?'} (${entry.qualiPoints} p — nyitóállásban)`
+      : `Időmérő: P${entry.qPos || '?'} (+${entry.qualiPoints} p)`);
   }
+  if (!entry.archived) {
+    if (entry.overflowKg > 0) {
+      const netLabel = entry.ballastDelta > 0 ? `+${entry.ballastDelta}` : String(entry.ballastDelta);
+      if (entry.rawBallastGain > 0) {
+        tipParts.push(`Időmérős súly: +${entry.rawBallastGain} kg, globális levonás: -${entry.overflowKg} kg (nettó: ${netLabel} kg)`);
+      } else {
+        tipParts.push(`Időmérős súly: globális levonás -${entry.overflowKg} kg (nettó: ${netLabel} kg)`);
+      }
+    } else if (entry.ballastDelta > 0) {
+      tipParts.push(`Időmérős súly: +${entry.ballastDelta} kg`);
+    } else if (entry.ballastDelta < 0) {
+      tipParts.push(`Időmérős súly: ${entry.ballastDelta} kg`);
+    }
+  }
+
+  const subPtsHtml = entry.archived
+    ? `<span class="text-[10px] text-slate-400">${entry.points ? `(${entry.points}p)` : 'archív'}</span>`
+    : `<span class="text-[10px] opacity-85">${entry.points ? `+${entry.points}` : '0'}${entry.qualiPoints > 0 ? `<span class="text-purple-300 ml-0.5">(${entry.qualiPoints}Q)</span>` : ''}</span>`;
 
   return `<td class="text-center px-1.5 py-2" title="${esc(tipParts.join(' · '))}">
     <div class="inline-flex flex-col items-center px-2 py-0.5 rounded ${badge} num text-xs">
       <span>${esc(label)}${entry.fastestLap ? '<span class="text-purple-300 ml-0.5">●</span>' : ''}</span>
-      <span class="text-[10px] opacity-85">${entry.points ? `+${entry.points}` : '0'}${entry.qualiPoints > 0 ? `<span class="text-purple-300 ml-0.5">(${entry.qualiPoints}Q)</span>` : ''}</span>
+      ${subPtsHtml}
     </div>
   </td>`;
 }
@@ -5774,9 +5836,10 @@ async function renderStandings(app, opts = {}) {
             ${data.rounds.map((rm) => `
               <th class="text-center whitespace-nowrap">
                 <a href="#/race/${esc(rm.uid)}" class="hover:text-white inline-flex flex-col items-center gap-0.5" title="${esc(rm.title)}">
-                  <span class="inline-flex items-center gap-1">${flagSvg(rm.flag, 'w-4 h-3')}<span>${esc(rm.short)}</span></span>
+                  <span class="inline-flex items-center gap-1">${flagSvg(rm.flag, 'w-4 h-3')}<span>${rm.round ? `#${rm.round} ` : ''}${esc(rm.short)}</span></span>
                   ${rm.isSprint ? '<span class="text-[9px] text-amber-300">SPRINT</span>' : ''}
-                  ${rm.overflowDeductionKg > 0 ? `<span class="text-[9px] text-amber-300 font-bold num" title="Maximális súly túllépése miatti globális súlylevonás">-${rm.overflowDeductionKg}kg</span>` : ''}
+                  ${rm.isBaselineArchived ? '<span class="text-[9px] text-sky-300/80 font-semibold" title="Már szerepel a nyitóállásban — a helyezések és a mátrix kiegészülnek, a pont és súly nem változik">ALAP</span>' : ''}
+                  ${!rm.isBaselineArchived && rm.overflowDeductionKg > 0 ? `<span class="text-[9px] text-amber-300 font-bold num" title="Maximális súly túllépése miatti globális súlylevonás">-${rm.overflowDeductionKg}kg</span>` : ''}
                 </a>
               </th>`).join('')}
             <th class="text-center">Össz.</th>
@@ -5799,7 +5862,16 @@ async function renderStandings(app, opts = {}) {
           </tbody>
         </table>
       </div>
+      ${data.archivedRoundCount > 0 ? `
+      <div class="px-4 py-2.5 border-t border-white/5 bg-sky-500/[0.04] text-xs text-slate-300 flex flex-wrap items-center gap-2">
+        <span class="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-400/30 text-sky-300 font-bold text-[10px]">ALAP</span>
+        <span>A <strong>#1–#${data.cutoffRound}</strong> fordulók eredményei kiegészítik a helyezési statisztikákat (futamszám, győzelem, dobogó, LK) és a mátrixot, de pontjaik és súlyaik már szerepelnek a nyitóállásban.</span>
+      </div>` : ''}
     </div>` : `<div class="panel p-8 text-center text-slate-400 mb-5">Nincs még fordulónként feltöltött futam a mátrixhoz.</div>`;
+
+  const liveRounds = data.rounds.filter((rm) => !rm.isBaselineArchived);
+  const hasBaselineChartAnchor = data.hasBaseline && data.cutoffRound > 0 && liveRounds.length >= 1;
+  const showChart = hasBaselineChartAnchor || liveRounds.length >= 2;
 
   app.innerHTML = headerHtml + podiumCards + `
     <div class="border-b border-white/10 mb-5 flex flex-wrap items-center justify-between gap-3 pb-2">
@@ -5814,7 +5886,7 @@ async function renderStandings(app, opts = {}) {
     <div id="st-panel-teams" class="hidden">${teamsTableHtml}</div>
     <div id="st-panel-matrix" class="hidden">${matrixHtml}</div>
 
-    ${data.rounds.length >= 2 ? `
+    ${showChart ? `
     <div class="panel p-4 md:p-5">
       <div class="kicker">Szezon íve</div>
       <h3 class="text-lg font-bold text-white mb-3">Pontverseny alakulása (Top 10 pilóta)</h3>
@@ -5835,18 +5907,21 @@ async function renderStandings(app, opts = {}) {
     if (btn) switchTab(btn.dataset.stTab);
   });
 
-  if (data.rounds.length >= 2 && window.Chart) {
+  if (showChart && window.Chart) {
     const canvas = app.querySelector('#st-chart');
     const seenTeam = {};
     const top10 = data.drivers.slice(0, 10);
-    const labels = data.rounds.map((rm) => rm.round ? `#${rm.round} ${rm.short}` : rm.short);
+    const roundLabel = (rm) => (rm.round ? `#${rm.round} ${rm.short}` : rm.short);
+    const labels = hasBaselineChartAnchor
+      ? [`#1–${data.cutoffRound} Alap`, ...liveRounds.map(roundLabel)]
+      : liveRounds.map(roundLabel);
     const datasets = top10.map((d) => {
       const col = teamColor(d.team_name);
       seenTeam[d.team_name] = (seenTeam[d.team_name] || 0) + 1;
       const dash = seenTeam[d.team_name] > 1 ? [6, 4] : [];
       return {
         label: `${d.rank}. ${d.name} (${d.points})`,
-        data: d.cumulative,
+        data: hasBaselineChartAnchor ? [d.baselinePoints, ...d.cumulative] : d.cumulative,
         borderColor: col,
         backgroundColor: col,
         borderWidth: 2.3,
