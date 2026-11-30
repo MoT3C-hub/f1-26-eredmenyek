@@ -214,6 +214,38 @@ function calendarForTrackId(trackId) {
   const tid = Number(trackId);
   return getCalendar().find((c) => Number(c.track_id) === tid) || null;
 }
+function fmtLocalDateIso(dt = new Date()) {
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+function calendarRoundWeekRange(isoDate) {
+  const parts = String(isoDate || '').split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return null;
+  const [y, m, d] = parts;
+  const dt = new Date(y, m - 1, d);
+  if (isNaN(dt.getTime())) return null;
+  const dowMon0 = (dt.getDay() + 6) % 7; // 0 = hétfő .. 6 = vasárnap
+  const monday = new Date(y, m - 1, d - dowMon0);
+  const sunday = new Date(y, m - 1, d - dowMon0 + 6);
+  return {
+    mondayIso: fmtLocalDateIso(monday),
+    sundayIso: fmtLocalDateIso(sunday),
+  };
+}
+function getCurrentCalendarRound(calendar = getCalendar(), now = new Date()) {
+  const list = Array.isArray(calendar) ? calendar : [];
+  if (!list.length) return null;
+  const todayIso = typeof now === 'string' ? now.slice(0, 10) : fmtLocalDateIso(now);
+  for (const c of list) {
+    const range = calendarRoundWeekRange(c.date);
+    if (range && todayIso <= range.sundayIso) {
+      return c;
+    }
+  }
+  return list[list.length - 1];
+}
 function fmtCalendarDate(isoDate) {
   const parts = String(isoDate || '').split('-');
   return parts.length === 3 ? `${parts[1]}.${parts[2]}.` : String(isoDate || '');
@@ -1232,12 +1264,14 @@ function renderRaceTrace(el, ctx) {
     const rivalMap = cumByCar.get(Number(rivalCar));
     let minY = Infinity;
     let maxY = -Infinity;
+    const perDriverMins = [];
 
     const datasets = active.map((d) => {
       const dMap = cumByCar.get(d.car_index);
       const isRival = mode === 'battle' && Number(d.car_index) === Number(rivalCar);
       const pointRadii = [];
       const pointBorderWidths = [];
+      let drvMin = Infinity;
 
       const data = labels.map((_, idx) => {
         const lap = idx + 1;
@@ -1270,11 +1304,13 @@ function renderRaceTrace(el, ctx) {
         const rounded = +sec.toFixed(3);
         if (rounded < minY) minY = rounded;
         if (rounded > maxY) maxY = rounded;
+        if (rounded < drvMin) drvMin = rounded;
         const isInLap = d._inLaps?.has(lap);
         pointRadii.push(isInLap ? 5.2 : 2.0);
         pointBorderWidths.push(isInLap ? 2 : 0);
         return rounded;
       });
+      if (isFinite(drvMin)) perDriverMins.push(drvMin);
 
       return {
         label: `${d.position ? `P${d.position} ` : ''}${d.name}`,
@@ -1301,15 +1337,30 @@ function renderRaceTrace(el, ctx) {
         callback: (v) => (mode === 'leader' ? `+${Number(v).toFixed(1)}s` : `${v > 0 ? '+' : ''}${Number(v).toFixed(1)}s`),
       },
     };
-    if (focusClamp && isFinite(minY) && isFinite(maxY)) {
-      if (mode === 'leader') {
-        if (maxY > 75) { yScaleOpts.min = 0; yScaleOpts.max = 75; }
-      } else if (maxY - minY > 95) {
-        yScaleOpts.min = Math.max(-55, Math.floor(minY / 5) * 5);
-        yScaleOpts.max = Math.min(45, Math.ceil(maxY / 5) * 5);
-        if (yScaleOpts.min >= yScaleOpts.max) {
-          yScaleOpts.min = -45;
-          yScaleOpts.max = 45;
+    if (isFinite(minY) && isFinite(maxY)) {
+      if (mode === 'avg') {
+        let effectiveMinY = minY;
+        if (focusClamp && perDriverMins.length >= 5) {
+          const sortedMins = [...perDriverMins].sort((a, b) => a - b);
+          const coreFloor = sortedMins[Math.max(1, Math.floor((sortedMins.length - 1) * 0.2))];
+          if (minY < coreFloor - 90) {
+            effectiveMinY = coreFloor - 25;
+          }
+        }
+        const span = Math.max(10, maxY - effectiveMinY);
+        const pad = Math.max(3.5, span * 0.05);
+        yScaleOpts.min = Math.min(0, Math.floor((effectiveMinY - pad) / 5) * 5);
+        yScaleOpts.max = Math.max(5, Math.ceil((maxY + pad) / 5) * 5);
+      } else if (focusClamp) {
+        if (mode === 'leader') {
+          if (maxY > 75) { yScaleOpts.min = 0; yScaleOpts.max = 75; }
+        } else if (maxY - minY > 95) {
+          yScaleOpts.min = Math.max(-55, Math.floor(minY / 5) * 5);
+          yScaleOpts.max = Math.min(45, Math.ceil(maxY / 5) * 5);
+          if (yScaleOpts.min >= yScaleOpts.max) {
+            yScaleOpts.min = -45;
+            yScaleOpts.max = 45;
+          }
         }
       }
     }
@@ -4591,8 +4642,23 @@ async function renderRaceList(app, opts = {}) {
     }
   }
 
-  const activeRound = roundSlug && roundSlug !== 'egyeb' ? calendarBySlug(roundSlug) : null;
+  const currentRound = getCurrentCalendarRound(calendar);
+  const isAllFilter = roundSlug === 'osszes';
   const isOtherFilter = roundSlug === 'egyeb';
+  const latestWithData = [...calendar].reverse().find((c) => (weekendsByTrack.get(Number(c.track_id)) || 0) > 0) || null;
+
+  let activeRound = null;
+  if (!isAllFilter && !isOtherFilter) {
+    if (roundSlug) {
+      activeRound = calendarBySlug(roundSlug);
+    } else if (window.__EMBEDDED_RACES__) {
+      activeRound = currentRound && (weekendsByTrack.get(Number(currentRound.track_id)) || 0) > 0
+        ? currentRound
+        : latestWithData;
+    } else {
+      activeRound = currentRound;
+    }
+  }
 
   const roundRaces = activeRound
     ? allRaces.filter((r) => Number(r.track_id) === Number(activeRound.track_id))
@@ -4622,9 +4688,7 @@ async function renderRaceList(app, opts = {}) {
   const curIdx = activeRound ? calendar.findIndex((c) => c.slug === activeRound.slug) : -1;
   const prevRound = curIdx > 0 ? calendar[curIdx - 1] : null;
   const nextRound = curIdx >= 0 && curIdx < calendar.length - 1 ? calendar[curIdx + 1] : null;
-  const latestWithData = !activeRound
-    ? [...calendar].reverse().find((c) => (weekendsByTrack.get(Number(c.track_id)) || 0) > 0) || null
-    : null;
+  const isCurrentWeekRound = Boolean(activeRound && currentRound && activeRound.slug === currentRound.slug);
 
   let leftStepHtml = `<span class="px-2 text-xs text-slate-600 select-none">‹</span>`;
   if (prevRound) {
@@ -4662,7 +4726,11 @@ async function renderRaceList(app, opts = {}) {
 
         <div class="flex items-center gap-2">
           ${nextStepHtml}
-          <a href="#/" class="px-2.5 py-1.5 rounded-lg border text-xs font-bold transition ${!roundSlug ? 'border-f1red bg-f1red text-white' : 'border-white/10 text-slate-400 hover:text-white'}">
+          ${currentRound && !isCurrentWeekRound ? `
+          <a href="#/" class="px-2.5 py-1.5 rounded-lg border border-amber-400/35 bg-amber-500/10 hover:bg-amber-500/20 text-amber-200 text-xs font-bold transition inline-flex items-center gap-1.5 whitespace-nowrap" title="Vissza az aktuális versenyhét helyszínére: ${esc(currentRound.label)}">
+            ${flagSvg(currentRound.flag, 'w-3.5 h-2.5')}<span>Aktuális (#${currentRound.round})</span>
+          </a>` : ''}
+          <a href="#/naptar/osszes" class="px-2.5 py-1.5 rounded-lg border text-xs font-bold transition ${isAllFilter ? 'border-f1red bg-f1red text-white' : 'border-white/10 text-slate-400 hover:text-white'}">
             Összes (${allWeekends.length})
           </a>
         </div>
@@ -4673,12 +4741,15 @@ async function renderRaceList(app, opts = {}) {
           ${calendar.map((c) => {
             const cnt = weekendsByTrack.get(Number(c.track_id)) || 0;
             const isOn = activeRound?.slug === c.slug;
+            const isCurCal = currentRound?.slug === c.slug;
             const cls = isOn ? 'active' : (cnt > 0 ? 'has-data' : '');
+            const curCls = !isOn && isCurCal ? 'ring-1 ring-amber-400/50' : '';
             return `
-            <a href="#/naptar/${esc(c.slug)}" class="cal-drawer-item ${cls}" title="${esc(c.round + '. forduló · ' + fmtCalendarDateFull(c.date) + ' · ' + c.label)}">
+            <a href="#/naptar/${esc(c.slug)}" class="cal-drawer-item ${cls} ${curCls}" title="${esc(c.round + '. forduló · ' + fmtCalendarDateFull(c.date) + ' · ' + c.label + (isCurCal ? ' (aktuális hét)' : ''))}">
               <span class="flex items-center gap-2 min-w-0">
                 ${flagSvg(c.flag)}
                 <span class="truncate">${c.round}. ${esc(c.circuit || c.label)}</span>
+                ${isCurCal ? '<span class="text-[9px] font-bold px-1 rounded bg-amber-500/20 text-amber-200 border border-amber-400/35 shrink-0">AKT.</span>' : ''}
               </span>
               <span class="num text-xs opacity-80 shrink-0">${cnt > 0 ? `[${cnt}]` : esc(fmtCalendarDate(c.date))}</span>
             </a>`;
@@ -4695,7 +4766,7 @@ async function renderRaceList(app, opts = {}) {
   let pageKicker = SEASON_TITLE;
   let pageTitle = activeGroup ? esc(activeGroup) : 'Bajnoki futamok';
   if (activeRound) {
-    pageKicker = `${activeRound.round}. forduló · ${fmtCalendarDateFull(activeRound.date)}`;
+    pageKicker = `${activeRound.round}. forduló · ${fmtCalendarDateFull(activeRound.date)}${isCurrentWeekRound ? ' · Aktuális forduló' : ''}`;
     pageTitle = activeRound.label;
   } else if (isOtherFilter) {
     pageKicker = `${SEASON_TITLE} · Naptáron kívüli pályák`;
@@ -4749,16 +4820,22 @@ async function renderRaceList(app, opts = {}) {
 
   if (!weekends.length) {
     if (activeRound) {
-      const todayIso = new Date().toISOString().slice(0, 10);
+      const todayIso = fmtLocalDateIso();
       const isPastOrToday = activeRound.date && activeRound.date <= todayIso;
       const emptyHeading = isPastOrToday
         ? `${activeRound.label} (${fmtCalendarDateFull(activeRound.date)}) – az eredmények feltöltése folyamatban`
-        : `${activeRound.label} (${fmtCalendarDateFull(activeRound.date)}) – közelgő forduló`;
-      const emptyBody = activeGroup
+        : (isCurrentWeekRound
+          ? `${activeRound.label} (${fmtCalendarDateFull(activeRound.date)}) – aktuális forduló`
+          : `${activeRound.label} (${fmtCalendarDateFull(activeRound.date)}) – közelgő forduló`);
+      const prevHasData = prevRound && (weekendsByTrack.get(Number(prevRound.track_id)) || 0) > 0;
+      const prevQuickLink = prevHasData
+        ? `<div class="mt-4"><a href="#/naptar/${esc(prevRound.slug)}" class="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/15 text-white text-xs font-semibold transition">← Előző forduló eredményei: #${prevRound.round} ${esc(prevRound.label)}</a></div>`
+        : '';
+      const emptyBody = (activeGroup
         ? `A ${esc(activeGroup)} csoportból még nem érkezett futam erre a helyszínre.`
         : (isPastOrToday
           ? 'Ez a forduló már lefutott, az eredmények hamarosan feltöltésre kerülnek.'
-          : 'Amint lezajlik az időmérő és a verseny, itt jelennek meg az eredmények.');
+          : 'Amint lezajlik az időmérő és a verseny, itt jelennek meg az eredmények.')) + prevQuickLink;
       app.innerHTML = header + emptyState(emptyHeading, emptyBody);
       bindDrawer();
       return;
@@ -5958,8 +6035,9 @@ async function renderStandings(app, opts = {}) {
 
 // --- js/app.js ---
 // Belépési pont: egyszerű hash-alapú router
-//   #/                               → összes futam (naptár tetején)
-//   #/csoport/<sorszám>              → csoport futamai
+//   #/                               → aktuális versenyhét helyszíne
+//   #/csoport/<sorszám>              → aktuális versenyhét + csoport
+//   #/naptar/osszes                  → összes futam (naptár tetején)
 //   #/naptar/<slug>                  → naptárhelyszín (4 csoporttal)
 //   #/naptar/<slug>/csoport/<sorsz.> → naptárhelyszín + csoport
 //   #/tabella                        → bajnoki tabella
