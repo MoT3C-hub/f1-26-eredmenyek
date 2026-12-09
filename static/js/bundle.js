@@ -193,14 +193,14 @@ const DEFAULT_CALENDAR = [
   { slug: 'zandvoort',   round: 15, date: '2026-11-25', country: 'Hollandia',      circuit: 'Zandvoort',         label: 'Hollandia — Zandvoort',            track_id: 26, flag: 'NL' },
   { slug: 'monza',       round: 16, date: '2026-12-02', country: 'Olaszország',    circuit: 'Monza',             label: 'Olaszország — Monza',              track_id: 11, flag: 'IT' },
   { slug: 'baku',        round: 17, date: '2026-12-09', country: 'Azerbajdzsán',   circuit: 'Baku',              label: 'Azerbajdzsán — Baku',              track_id: 20, flag: 'AZ' },
-  { slug: 'singapore',   round: 18, date: '2026-12-16', country: 'Szingapúr',      circuit: 'Marina Bay',        label: 'Szingapúr — Marina Bay',           track_id: 12, flag: 'SG' },
-  { slug: 'madrid',      round: 19, date: '2027-01-06', country: 'Madrid',         circuit: 'Madrid',            label: 'Madrid — Madrid',                  track_id: 42, flag: 'ES' },
-  { slug: 'austin',      round: 20, date: '2027-01-13', country: 'USA',            circuit: 'Austin',            label: 'USA — Austin',                     track_id: 15, flag: 'US' },
-  { slug: 'mexico',      round: 21, date: '2027-01-20', country: 'Mexikó',         circuit: 'Mexikóváros',       label: 'Mexikó — Mexikóváros',             track_id: 19, flag: 'MX' },
-  { slug: 'interlagos',  round: 22, date: '2027-01-27', country: 'Brazília',       circuit: 'Interlagos',        label: 'Brazília — Interlagos',            track_id: 16, flag: 'BR' },
-  { slug: 'las-vegas',   round: 23, date: '2027-02-03', country: 'Las Vegas',      circuit: 'Las Vegas',         label: 'Las Vegas — Las Vegas',            track_id: 31, flag: 'US' },
-  { slug: 'qatar',       round: 24, date: '2027-02-10', country: 'Katar',          circuit: 'Lusail',            label: 'Katar — Lusail',                   track_id: 32, flag: 'QA' },
-  { slug: 'abu-dhabi',   round: 25, date: '2027-02-17', country: 'Abu-Dzabi',      circuit: 'Yas Marina',        label: 'Abu-Dzabi — Yas Marina',           track_id: 14, flag: 'AE' },
+  { slug: 'singapore',   round: 18, date: '2027-01-06', country: 'Szingapúr',      circuit: 'Marina Bay',        label: 'Szingapúr — Marina Bay',           track_id: 12, flag: 'SG' },
+  { slug: 'madrid',      round: 19, date: '2027-01-13', country: 'Madrid',         circuit: 'Madring',           label: 'Madrid — Madring',                 track_id: 42, flag: 'ES' },
+  { slug: 'austin',      round: 20, date: '2027-01-20', country: 'USA',            circuit: 'Austin',            label: 'USA — Austin',                     track_id: 15, flag: 'US' },
+  { slug: 'mexico',      round: 21, date: '2027-01-27', country: 'Mexikó',         circuit: 'Mexikóváros',       label: 'Mexikó — Mexikóváros',             track_id: 19, flag: 'MX' },
+  { slug: 'interlagos',  round: 22, date: '2027-02-03', country: 'Brazília',       circuit: 'Interlagos',        label: 'Brazília — Interlagos',            track_id: 16, flag: 'BR' },
+  { slug: 'las-vegas',   round: 23, date: '2027-02-10', country: 'Las Vegas',      circuit: 'Las Vegas',         label: 'Las Vegas — Las Vegas',            track_id: 31, flag: 'US' },
+  { slug: 'qatar',       round: 24, date: '2027-02-17', country: 'Katar',          circuit: 'Lusail',            label: 'Katar — Lusail',                   track_id: 32, flag: 'QA' },
+  { slug: 'abu-dhabi',   round: 25, date: '2027-02-24', country: 'Abu-Dzabi',      circuit: 'Yas Marina',        label: 'Abu-Dzabi — Yas Marina',           track_id: 14, flag: 'AE' },
 ];
 function getCalendar() {
   return Array.isArray(window.__CALENDAR__) && window.__CALENDAR__.length
