@@ -3197,6 +3197,16 @@ function tyAnalyzeDriverStints(d, totalLaps, scSet) {
 }
 function renderTyreStints(el, ctx) {
   const { drivers, maxLaps, safetyCarPeriods } = ctx;
+  const hasAnyStints = drivers.some((d) => (d.tyre_stints || []).length > 0);
+  if (!hasAnyStints) {
+    el.innerHTML = `<div class="panel p-10 text-center">
+      <div class="text-3xl mb-2">🛞</div>
+      <div class="text-lg font-bold text-white">Nincs elég adat a gumistratégiához</div>
+      <div class="text-sm text-slate-400 mt-1">Ehhez a futamhoz nem áll rendelkezésre elegendő gumistratégia-adat.</div>
+    </div>`;
+    return;
+  }
+
   const total = Math.max(maxLaps, 1);
   const scSet = tyBuildScSet(safetyCarPeriods);
 
